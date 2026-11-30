@@ -10,13 +10,13 @@ import {groqModelChoices} from '../groq-model-catalog.mjs';
 
 test('layout survives shared translation validation, copy data and history across all providers/modes/directions',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'verba-layout-pipeline-')),original=modelManager.translate,calls=[];
-  let current,broken=false;
+  let current,broken=false,emptyDisplay=false;
   modelManager.translate=async request=>{
     calls.push(request);
     const marker=request.text.match(/\[\[VERBA_LAYOUT_[a-f0-9]+_\d+\]\]/gu)||[];
     const person=request.text.match(/\[\[VERBA_ENTITY_\d+\]\]/u)?.[0]||'David';
     const lines=current.direction==='zhToEn'?[`Hello ${person}.`,'Please check 50 USDT.','Thank you.']:[`你好${person}。`,'请核实50 USDT。','谢谢。'];
-    const translation=broken?lines.join(' '):marker.length?marker.map((m,i)=>m+lines[i]).join(''):lines.join(' ');
+    const translation=emptyDisplay?'？！':broken?lines.join(' '):marker.length?marker.map((m,i)=>m+lines[i]).join(''):lines.join(' ');
     return {rawOutput:JSON.stringify({translation,englishMeaning:'Please check the deposit.',...(current.mode==='email'&&current.direction==='zhToEn'?{status:'translated',sourceNotes:[]}: {})})};
   };
   const server=await startServer({configurationDirectory:dir,port:0});
@@ -40,6 +40,17 @@ test('layout survives shared translation validation, copy data and history acros
   const off=await api('/api/translate',{...current,preserveLayout:false});assert.equal(off.data.layoutStatus,'off');
   assert.equal(calls.at(-1).maxOutputTokens,undefined);assert.doesNotMatch(calls.at(-1).instructions,/layout preservation is enabled/);
   assert.equal((await api('/api/translate',{...current,preserveLayout:'true'})).status,400);
+
+  emptyDisplay=true;
+  for (const [mode, direction, text] of [
+    ['neutral', 'enToZh', 'Please check the request.'],
+    ['email', 'zhToEn', '请查收。']
+  ]) {
+    current={provider:'gemini',mode,direction,text,preserveLayout:true};
+    const response=await api('/api/translate',current);
+    assert.equal(response.status,422);
+    assert.equal(response.data.errorCode,'TRANSLATION_EMPTY');
+  }
 });
 
 test('source notes remain independent of layout metadata and legacy history normalization',()=>{

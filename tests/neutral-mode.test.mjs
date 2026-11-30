@@ -60,7 +60,10 @@ test('neutral HTTP routes preserve glossary, names, amounts, legacy history, lab
   for(const old of legacy)assert.deepEqual(saved.find(item=>item.id===old.id),old);
   candidate={translation:'你向我支付了50美元',englishMeaning:'I paid you 50 USD.'};calls.length=0;
   const reversed=await api('/api/translate',{text:'I paid you 50 USD.',mode:'neutral',direction:'enToZh',provider:'gemini'});
-  assert.equal(reversed.status,200);assert.equal(calls.length,1);assert.ok(reversed.data.translationReview.issues.some(issue=>issue.code==='participant_direction_reversed'));
+  assert.equal(reversed.status,422);
+  assert.equal(reversed.data.errorCode,'SEMANTIC_VALIDATION_FAILED');
+  assert.equal(calls.length,2);
+  assert.match(calls[1].instructions,/money_flow_reversed/);
   candidate={translation:'请核实561 USDT',englishMeaning:'Please check 560 USDT.'};calls.length=0;
   const corrupted=await api('/api/translate',{text:'Please check 560 USDT.',mode:'neutral',direction:'enToZh',provider:'gemini'});
   assert.equal(corrupted.status,422);assert.equal(corrupted.data.errorCode,'SEMANTIC_VALIDATION_FAILED');assert.equal(calls.length,2);

@@ -1,6 +1,8 @@
+import { URL_PATTERN } from './url-pattern.mjs';
+
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const wordCharacter = value => /[\p{L}\p{N}_]/u.test(value || '');
-const latinEdge = value => /[A-Za-z0-9_]/u.test(value || '');
+const wordCharacter = value => /[\p{L}\p{M}\p{N}_]/u.test(value || '');
+const latinEdge = value => /[\p{Script=Latin}\p{M}0-9_]/u.test(value || '');
 const preserveTargets = new Set(['do not translate',"don't translate",'keep unchanged','no translation','preserve exactly','不翻译','保持原文','原样保留']);
 
 export function isPreserveExactlyGlossaryEntry(entry) {
@@ -20,7 +22,7 @@ export function glossaryOccurrences(text, term, { ignoreCase = true } = {}) {
 }
 
 function literalRanges(text) {
-  const patterns = [/https?:\/\/[^\s<>"']+|www\.[^\s<>"']+/giu, /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/giu, /`[^`]+`/gu,
+  const patterns = [URL_PATTERN, /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/giu, /`[^`]+`/gu,
     /@[A-Za-z0-9_][A-Za-z0-9_.-]*/gu,
     /\b[A-Za-z0-9_-]+\.(?:pdf|docx?|xlsx?|pptx?|csv|txt|json|xml|ya?ml|zip|rar|7z|png|jpe?g|gif|webp|js|mjs|cjs|ts|tsx|jsx|py|java|go|rs)\b/giu,
     /\b(?:username|user\s+name|account|identifier|literal|exact\s+text)\s+["“]([^"”]+)["”]/giu];

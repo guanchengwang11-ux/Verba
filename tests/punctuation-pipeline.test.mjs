@@ -35,6 +35,29 @@ test('global punctuation runs after layout/entity restoration for every provider
   current={provider:'gemini',mode:'neutral',direction:'enToZh',text:'Brand',glossary:[{source:'Brand',target:'ACME Inc.'}],preserveLayout:false};lines=['ACME Inc.'];
   const exact=await api('/api/translate',current);assert.equal(exact.status,200);assert.equal(exact.data.translation,'ACME Inc.');assert.equal(exact.data.translationReview,undefined);
   assert.equal((await api('/api/history',{...exact.data,source:'Brand',mode:'neutral',direction:'enToZh',punctuationStyle:PUNCTUATION_STYLE})).data.item.translation,'ACME Inc.');
+
+  // The display formatter runs after fact checks, so it must retain the
+  // numeric connectors that validation already accepted.
+  current={provider:'gemini',mode:'neutral',direction:'zhToEn',text:'  手续费为十分之一。\r\n\r\n请等待 5 至 9 个工作日，比例为 1 比 2。',glossary:[],preserveLayout:true};
+  lines=['The fee is 1 / 10.','Please wait 5–9 business days. The ratio is 1 : 2.'];
+  calls.length=0;
+  const numeric=await api('/api/translate',current);
+  assert.equal(numeric.status,200,JSON.stringify(numeric.data));
+  assert.equal(calls.length,1);
+  assert.equal(numeric.data.layoutStatus,'preserved');
+  const numericText='  The fee is 1 / 10\r\n\r\nPlease wait 5–9 business days, The ratio is 1 : 2';
+  assert.equal(numeric.data.translation,numericText);
+  const numericHistory=await api('/api/history',{...numeric.data,source:current.text,mode:current.mode,direction:current.direction,provider:current.provider,preserveLayout:true});
+  assert.equal(numericHistory.data.item.translation,numericText);
+
+  current={provider:'gemini',mode:'neutral',direction:'enToZh',text:'-100 USD.\r\n\r\nThe net result was -100 USD.',glossary:[],preserveLayout:true};
+  lines=['-一百美元。','净额为：－一百美元。'];
+  calls.length=0;
+  const signed=await api('/api/translate',current);
+  assert.equal(signed.status,200,JSON.stringify(signed.data));
+  assert.equal(calls.length,1);
+  assert.equal(signed.data.translation,'-一百美元\r\n\r\n净额为，－一百美元');
+
   const stored=JSON.parse(await readFile(join(directory,'translation-history.json'),'utf8'));assert.deepEqual(stored.find(item=>item.id==='legacy'),legacy);
 });
 

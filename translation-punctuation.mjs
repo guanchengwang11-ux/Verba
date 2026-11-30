@@ -1,5 +1,7 @@
 import {detectEntities,isPreserveExactlyGlossaryEntry} from './entity-protection.mjs';
 import {activeGlossary,glossaryOccurrences} from './glossary.mjs';
+import {URL_PATTERN} from './url-pattern.mjs';
+import {extractCurrencies} from './factual-constraint-protection.mjs';
 
 export const PUNCTUATION_STYLE = 'comma-only/v1';
 
@@ -19,13 +21,24 @@ function protectedCharacters(text, {sourceText='',glossary=[],entityMap=[]}) {
   for(const span of detectEntities(text))if(span.type!=='url')protect(span.start,span.end);
   // A Chinese sentence can follow a URL without a separating space. Do not
   // accidentally protect that sentence as part of the address.
-  for(const match of text.matchAll(/https?:\/\/[^\s<>"'，。！？；：]+|www\.[^\s<>"'，。！？；：]+/giu)){
+  for(const match of text.matchAll(URL_PATTERN)){
     const url=match[0].replace(/[.,!?;:…]+$/u,'');protect(match.index,match.index+url.length);
+  }
+  // Digit-based amounts already have a mask below. For written Chinese
+  // amounts, preserve an ASCII or full-width minus only within parsed money.
+  const writtenMinusSigns = [...text.matchAll(/[-－](?=[零〇一二两三四五六七八九十百千万亿点])/gu)];
+  if (writtenMinusSigns.length) {
+    const amounts = extractCurrencies(text);
+    for (const {index} of writtenMinusSigns) {
+      if (amounts.some(({start,end}) => index >= start && index < end)) protect(index, index + 1);
+    }
   }
   const patterns=[
     // Monetary signs, decimal/thousands separators, dates, times, ratios,
     // fractions and version components are data punctuation, not sentence ends.
     /[+＋−－-]?(?:[￥¥$€£₦][ \t]*)?(?:[\d０-９]+(?:[.,．，:/：／−－-][\d０-９]+)*|[.．][\d０-９]+)(?:[eE][+＋−－-]?[\d０-９]+)?(?:[ \t]*(?:%|％|‰))?/gu,
+    // Keep spaced fractions and ratios plus tight en-dash numeric ranges.
+    /[\d０-９]+(?:[ \t]*[/／:：][ \t]*[\d０-９]+|–[\d０-９]+)+/gu,
     /[(（][+＋−－-]?[￥¥$€£₦]?[ \t]*[\d０-９][\d０-９.,．，]*(?:[ \t]*(?:USD|USDT|EUR|GBP|NGN|CAD|CNY|RMB|美元|元))?[ \t]*[)）]/gu,
     // Preserve lexical apostrophes/hyphens: changing don't or O'Neill changes
     // the word, even though prose quotes and dashes can be reformatted.

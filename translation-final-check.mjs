@@ -1,6 +1,6 @@
 import { activeGlossary, glossaryOccurrences } from './glossary.mjs';
 import { isPreserveExactlyGlossaryEntry } from './entity-protection.mjs';
-import { analyzeSemanticConstraints, evaluateSemanticRoles } from './semantic-role-protection.mjs';
+import { analyzeSemanticConstraints, evaluateDelegationRelations } from './semantic-role-protection.mjs';
 
 const actorEn = '(?:I|me|we|us|you|he|him|she|her|they|them|[A-Z][a-z]+(?: [A-Z][a-z]+)?)';
 const actorZh = '(?:我们|我|你们|您们|你|您|他们|她们|他|她|[A-Z][a-z]+(?: [A-Z][a-z]+)?)';
@@ -64,8 +64,9 @@ export function finalTranslationCheck({ sourceText, translation, direction, glos
     const constraints = semanticConstraints || analyzeSemanticConstraints({originalText:sourceText,protectedText:protectedInput.text,direction,entityMap:protectedInput.entityMap});
     // Only proven existing role inversions, never missing lexical evidence or
     // the model's englishMeaning field as an independent validation witness.
-    const provenRoles = evaluateSemanticRoles({translation,englishMeaning:'',constraints}).blocking.filter(item => ['target_became_direct_addressee','actor_target_reversed'].includes(item.code));
-    if (provenRoles.length) issues.push({code:'participant_direction_reversed'});
+    const provenRole = evaluateDelegationRelations(translation, constraints)
+      .some(code => code === 'target_became_direct_addressee' || code === 'actor_target_reversed');
+    if (provenRole) issues.push({code:'participant_direction_reversed'});
   }
   return issues.length ? {version:'local-critical-check/v1',status:'retry_recommended',issues:[...new Map(issues.map(issue => [JSON.stringify(issue),issue])).values()]} : null;
 }

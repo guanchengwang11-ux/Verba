@@ -125,3 +125,61 @@ test("blocks explicit polarity, time-direction, modality, completion, and role r
   const completed = analyze("David has already checked this").constraints;
   assert.ok(evaluateSemanticRoles({ translation: "让David检查这个", englishMeaning: "Ask David to check this", constraints: completed }).blocking.some((item) => item.code === "completion_reversed_to_request"));
 });
+
+test("keeps Mandarin questions and positive reminders distinct from negated actions", () => {
+  const evaluate = (source, translation) => evaluateSemanticRoles({ translation, englishMeaning: source, constraints: analyze(source).constraints });
+  const cases = [
+    ["I asked Alice to confirm whether your card is active.", "我请 Alice 确认你的卡能不能用"],
+    ["I asked Alice to double-check the account wasn’t blocked.", "我请 Alice 再确认账户未被封锁"],
+    ["I asked Alice to confirm the case can't be closed until Monday.", "我请 Alice 确认这件事最早周一才可结案"],
+    ["Please remind Alice to submit the file.", "请提醒 Alice 别忘了提交文件"]
+  ];
+  for (const [source, translation] of cases) assert.deepEqual(evaluate(source, translation).blocking, [], source);
+  assert.ok(evaluate("Please remind Alice to submit the file.", "请提醒 Alice 不要提交文件").blocking.some(item => item.code === "negation_added"));
+  assert.ok(evaluate("Don’t remind Alice to submit the file.", "提醒 Alice 别忘了提交文件").blocking.some(item => item.code === "negation_reversed"));
+  assert.ok(evaluate("I told Alice to not submit the file.", "我请 Alice 提交文件").blocking.some(item => item.code === "negation_reversed"));
+});
+
+test("delegation polarity needs evidence in the named participant's action clause", () => {
+  const evaluate = (source, translation) => evaluateSemanticRoles({
+    translation,
+    englishMeaning: source,
+    constraints: analyze(source).constraints
+  });
+  const cases = [
+    ["I asked Alice to keep the case open.", "我请 Alice 暂时不要结案"],
+    ["Please tell Alicia to keep the PIN unchanged.", "请告诉 Alicia PIN 码保持不变"],
+    ["I asked José García to submit the report. The amount remains the same.", "我请 José García 提交报告，金额不变"],
+    ["Please remind Alice to submit the report.", "请提醒 Alice 别忘了提交报告"]
+  ];
+  for (const [source, translation] of cases) assert.deepEqual(evaluate(source, translation).blocking, [], source);
+  const reversals = [
+    ["I asked Alice to check the receipt.", "我没请 Alice 核对收据", "negation_added"],
+    ["Please remind Alice to submit the report.", "请提醒 Alice 暂时不要提交报告", "negation_added"],
+    ["Don't tell José García to submit it. The link hasn't arrived yet.", "请告诉 José García 提交，链接还没到", "negation_reversed"],
+    ["I asked Alice to not send the receipt.", "我请 Alice 发出收据", "negation_reversed"]
+  ];
+  for (const [source, translation, code] of reversals) assert.ok(
+    evaluate(source, translation).blocking.some(finding => finding.code === code), source
+  );
+});
+
+test("keeps obligation and possibility distinct across translation clauses", () => {
+  const evaluate = (source, translation) => evaluateSemanticRoles({ translation, englishMeaning: source, constraints: analyze(source).constraints });
+  assert.deepEqual(evaluate("You must send the receipt, but the review may take two days.", "你必须发来收据，审核可能需要两天").blocking, []);
+  assert.deepEqual(evaluate("You must submit the form. The review could take a while.", "你必须提交表格，审核可能需要一段时间").blocking, []);
+  assert.deepEqual(evaluate("She may not pay the fee. He definitely will.", "她可能不会付这笔费用，他肯定会付").blocking, []);
+  assert.ok(evaluate("You must submit the form.", "你可能需要提交表格").blocking.some(item => item.code === "obligation_weakened"));
+  assert.ok(evaluate("The review may take two days.", "审核肯定要两天").blocking.some(item => item.code === "possibility_strengthened"));
+  assert.ok(evaluate("You must send the receipt, but the review may take two days.", "你必须发来收据，审核必须花两天").blocking.some(item => item.code === "possibility_strengthened"));
+  assert.ok(evaluate("You may send the file, but the deadline is Friday.", "你必须发送文件，截止日期可能是周五").blocking.some(item => item.code === "possibility_strengthened"));
+  assert.ok(evaluate("You may have to send the file. The deadline is Friday.", "你必须发送文件，截止日期可能是周五").blocking.some(item => item.code === "possibility_strengthened"));
+});
+
+test("recognizes later expressed as a duration followed by 后", () => {
+  const source = "I can reply two hours later after the earlier payment clears.";
+  const constraints = analyze(source).constraints;
+  const result = evaluateSemanticRoles({ translation: "之前的付款一旦到账，我可以两小时后回复", englishMeaning: source, constraints });
+  assert.deepEqual(result.blocking, []);
+  assert.ok(!result.warnings.some(item => item.code === "time_later_missing"));
+});

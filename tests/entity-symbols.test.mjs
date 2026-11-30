@@ -37,6 +37,34 @@ test('whole-entity checks still reject missing, duplicated, changed and leaked i
   assert.ok(findEntityRestorationIssues('请联系Davidson',names.entityMap).some(i=>i.original==='David'&&i.actualCount===0));
 });
 
+test('a mixed-entity transfer report passes once and still blocks wrong amounts or currency', async () => {
+  const source = 'Coin: USDT\nThe client transferred 100 USDT and 250 USDT to Rapira. The funds failed Rapira’s AML check.';
+  const protectedInput = protectEntities(source);
+  const semanticConstraints = analyzeSemanticConstraints({
+    originalText: source, protectedText: protectedInput.text, direction: 'enToZh', entityMap: protectedInput.entityMap
+  });
+  const correct = '币种：USDT\n客户向 Rapira 转了 100 USDT 和 250 USDT，资金未通过 Rapira 的 AML 审查';
+  const run = async (translation, expectedCalls, failureCode) => {
+    let calls = 0;
+    const result = executeTranslationPolicy({
+      sourceText: source, mode: 'neutral', entityMap: protectedInput.entityMap, semanticConstraints,
+      generate: async () => {
+        calls++;
+        return { translation, englishMeaning: source };
+      }
+    });
+    if (failureCode) await assert.rejects(result, error => error.internalCode === failureCode && error.status === 422);
+    else assert.equal((await result).translation, translation);
+    assert.equal(calls, expectedCalls);
+  };
+  await run(correct, 1);
+  await run(correct.replace('100 USDT', '100 泰达币'), 1);
+  await run(correct.replace('100 USDT', '100'), 1);
+  await run(correct.replace('250 USDT', '251 USDT'), 2, 'SEMANTIC_VALIDATION_FAILED');
+  await run(correct.replace('250 USDT', '250 USD'), 2, 'SEMANTIC_VALIDATION_FAILED');
+  await run(correct.replace('币种：USDT\n', ''), 2, 'ENTITY_VALIDATION_FAILED');
+});
+
 test('dollar amounts and literal dollar signs traverse the existing complete policy unchanged',async()=>{
   for(const direction of ['enToZh','zhToEn'])for(const mode of ['email','chat']){
     const source=direction==='enToZh'?'Please send $100 and $1,000.50. The symbol is $.':'请发送100美元和1,000.50美元。符号是$。';

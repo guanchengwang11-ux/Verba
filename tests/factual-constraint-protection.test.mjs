@@ -1,10 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { analyzeFactualConstraints, evaluateFactualConstraints } from "../factual-constraint-protection.mjs";
+import { analyzeFactualConstraints, evaluateFactualConstraints, extractCurrencies, extractDates } from "../factual-constraint-protection.mjs";
 
 function evaluate(source, translation) {
   return evaluateFactualConstraints(translation, analyzeFactualConstraints(source));
 }
+
+test("accepts a signed English amount and an exact spelled-out decimal from provider output", () => {
+  const source = "上次账户余额是负一百美元，本次收到５０．２５美元。目前仍未结清。";
+  const translation = "The previous account balance was negative one hundred US dollars, and fifty and twenty-five hundredths US dollars was received this time. It is still currently unsettled.";
+  assert.deepEqual(evaluate(source, translation), []);
+  for (const corrupted of [
+    translation.replace("negative one hundred", "one hundred"),
+    translation.replace("twenty-five hundredths", "twenty-six hundredths"),
+    translation.replace("negative one hundred US dollars", "negative one hundred Canadian dollars")
+  ]) {
+    assert.ok(evaluate(source, corrupted).some(finding => finding.ruleId === "FACT-CURRENCY-001" && finding.severity === "block"), corrupted);
+  }
+});
 
 test("accepts equivalent amount, quantity, and localized date formatting", () => {
   assert.deepEqual(evaluate("Send 1,000 USDT on 2026-09-10", "请在2026年9月10日发送一千USDT"), []);
@@ -49,4 +62,33 @@ test("mixed coefficients and Chinese scale units preserve currency values", () =
   assert.ok(evaluate("I owe you NGN 25,000.", "我欠你2.5万美元。").some(f => f.severity === "block"));
   assert.deepEqual(evaluate("Pay NGN 20100", "付2.01万奈拉"), []);
   assert.deepEqual(evaluate("Pay USD 1250.50", "付1.2505千美元"), []);
+});
+
+test("recognizes full-width decimal amounts without changing original source spans", () => {
+  const text = "转账金额为１００．５０USDT，仍待处理";
+  const [amount] = extractCurrencies(text);
+  assert.equal(amount.value, "USDT:100.5");
+  assert.equal(text.slice(amount.start, amount.end), "１００．５０USDT");
+  assert.deepEqual(evaluate("Pay 100.5 USDT", text), []);
+  assert.ok(evaluate("Pay 100.5 USDT", text.replace("５０", "５１")).some(f => f.ruleId === "FACT-CURRENCY-001"));
+});
+
+test("negative Chinese amounts remain negative when digits or number words are translated", () => {
+  assert.deepEqual(evaluate("The net result was -100 USD", "净结果为负一百美元"), []);
+  assert.deepEqual(evaluate("净结果是負１００美元", "The net result is -100 USD"), []);
+  assert.deepEqual(evaluate("损失为负2万5千奈拉", "The loss is -25,000 Naira"), []);
+  assert.ok(evaluate("净结果是负一百美元", "The net result is 100 USD").some(f => f.ruleId === "FACT-CURRENCY-001"));
+});
+
+test("recognizes day-first numeric dates when month-first is impossible", () => {
+  assert.deepEqual(evaluate("Pay before 28/11/2026", "请在2026年11月28日之前支付"), []);
+  assert.deepEqual(evaluate("请在2026年11月28日之前付款", "Please pay before 11/28/2026"), []);
+  assert.ok(evaluate("Pay before 28/11/2026", "请在2026年11月29日之前支付").some(f => f.ruleId === "FACT-DATE-001"));
+});
+
+test("shared-year English ranges preserve both dates, including a second month", () => {
+  assert.deepEqual(evaluate("Please submit November 28 to 30, 2026", "请于2026年11月28日至30日提交"), []);
+  assert.deepEqual(evaluate("Process November 30–December 2, 2026", "于2026年11月30日至12月2日期间处理"), []);
+  assert.ok(evaluate("Please submit November 28 to 30, 2026", "请于2026年11月29日至30日提交").some(f => f.ruleId === "FACT-DATE-001"));
+  assert.deepEqual(extractDates("December 30 to January 2, 2026").map(date => date.value), ["2026-1-2"]);
 });

@@ -1,5 +1,6 @@
 import { extractCurrencies, extractDates } from "./factual-constraint-protection.mjs";
 import { activeGlossary, glossaryOccurrences, isPreserveExactlyGlossaryEntry } from './glossary.mjs';
+import { URL_PATTERN } from './url-pattern.mjs';
 export { isPreserveExactlyGlossaryEntry } from './glossary.mjs';
 
 const commonCapitalizedWords = new Set([
@@ -25,6 +26,13 @@ const ambiguousPersonalWords = new Set(['may','will','said','patience']);
 const nameBoundaries = new Set([...commonCapitalizedWords, ...grammaticalWords, 'said','says','asked','asks','told','replied'].map(word => word.toLowerCase()));
 const technicalAcronyms = new Set("UID ID TXID KYC KYB AML API VIP SOP FAQ OTP PIN URL HTTP HTTPS JSON CSV PDF USD USDT USDC NGN CAD CNY RMB EUR GBP BTC ETH XRP DOGE HTX BSC TRC ERC TRON BEP SEPA SWIFT IBAN ACH NFT DAO CEO CFO HR SLA ETA ASAP FYI".split(" "));
 const personPredicate = /^\s+(?:(?:has|have|had)\s+(?:already\s+)?(?:said|spoken|asked|sent|checked)|said\b|says\b|asked\b|asks\b|told\b|replied\b|agrees\b|confirms\b|spoke\b|sounded\b|checks\b|will\s+(?:send|check|contact|help)\b|may\s+(?:need|join|send)\b)/iu;
+const latinUpper = String.raw`[\p{Lu}&&\p{Script=Latin}]`;
+const latinLower = String.raw`[\p{Ll}&&\p{Script=Latin}]`;
+const titleName = String.raw`(?:${latinUpper}['’])?${latinUpper}\p{M}*(?:${latinLower}\p{M}*)+`;
+const capsName = String.raw`(?:${latinUpper}\p{M}*){2,}`;
+const nameParts = new RegExp(`${titleName}|${capsName}`, "gv");
+const latinWordEdge = String.raw`[\p{Script=Latin}\p{M}0-9_]`;
+const latinWordPattern = body => new RegExp(`(?<!${latinWordEdge})(?:${body})(?!${latinWordEdge})`, "gv");
 
 function ordinaryNameWord(word) {
   // May and Will can be names in a grammatical person context, including a
@@ -37,7 +45,7 @@ const nameBoundary = word => !/^(?:May|Will)$/iu.test(word) && nameBoundaries.ha
 function hasPersonContext(value, index, source) {
   const before = source.slice(0, index);
   const after = source.slice(index + value.length);
-  const words = value.split(/[ '-]/u);
+  const words = value.split(/[ '’-]/u);
   const ambiguous = /^(?:May|Will)$/iu.test(value);
   if (ordinaryNameWord(words[0]) || words.slice(1).some(nameBoundary)) return false;
   if (words.length === 1 && ambiguousPersonalWords.has(value.toLowerCase()) && !ambiguous && !personPredicate.test(after)
@@ -60,7 +68,7 @@ function hasPersonContext(value, index, source) {
 function nameCandidate(value, start) {
   // A salutation/title belongs to the sentence, not the opaque person token.
   // Trim language at the edges while retaining exact offsets and spelling.
-  let parts = [...value.matchAll(/[A-Z][a-z]+|[A-Z]{2,}/gu)];
+  let parts = [...value.matchAll(nameParts)];
   while (parts.length && ordinaryNameWord(parts[0][0])) parts.shift();
   const boundary = parts.findIndex((part, index) => index > 0 && nameBoundary(part[0]));
   if (boundary >= 0) parts = parts.slice(0, boundary);
@@ -93,7 +101,7 @@ function inferredAcronym(value, index, source) {
 }
 
 const entityPatterns = [
-  { type: "url", regex: /https?:\/\/[^\s<>"']+|www\.[^\s<>"']+/giu, trimTrailingPunctuation: true },
+  { type: "url", regex: URL_PATTERN, trimTrailingPunctuation: true },
   { type: "email", regex: /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/giu },
   { type: "mention", regex: /@[A-Za-z0-9_][A-Za-z0-9_.-]*/g, trimTrailingPunctuation: true },
   { type: "file", regex: /\b[A-Za-z0-9_-]+\.(?:pdf|docx?|xlsx?|pptx?|csv|txt|json|xml|ya?ml|zip|rar|7z|png|jpe?g|gif|webp|js|mjs|cjs|ts|tsx|jsx|py|java|go|rs)\b/giu },
@@ -101,16 +109,20 @@ const entityPatterns = [
   { type: "identifier", regex: /\b\d{4,}(?:[-_/]\d+)*\b/g },
   { type: "acronym", regex: /\b[A-Z]{1,10}(?:&[A-Z]{1,10})+\b/g },
   { type: "ticker", regex: /\$[A-Z][A-Z0-9]{1,9}\b/g },
-  { type: "name", regex: /\b[A-Z]{2,}(?:[ '-][A-Z]{2,}){1,3}\b/g, candidate: nameCandidate, filter: (value,index,source) => !value.split(/[ '-]/u).some(word => technicalAcronyms.has(word) || knownBrands.some(brand => brand.toLowerCase()===word.toLowerCase())) && hasPersonContext(value,index,source) },
-  { type: "acronym", regex: /\b[A-Z][A-Z0-9]{1,15}\b/g, filter: inferredAcronym },
-  { type: "properName", regex: /\b(?:[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[A-Z]{2,}[a-z][A-Za-z0-9]*)\b/g, filter: value => !ordinaryWords.has(value.toLowerCase()) },
+  { type: "name", regex: latinWordPattern(`${capsName}(?:[ '\\-]${capsName}){1,3}`), candidate: nameCandidate, filter: (value,index,source) => !value.split(/[ '-]/u).some(word => technicalAcronyms.has(word) || knownBrands.some(brand => brand.toLowerCase()===word.toLowerCase())) && hasPersonContext(value,index,source) },
+  { type: "acronym", regex: latinWordPattern("[A-Z][A-Z0-9]{1,15}"), filter: inferredAcronym },
+  { type: "properName", regex: latinWordPattern("[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[A-Z]{2,}[a-z][A-Za-z0-9]*"), filter: value => !ordinaryWords.has(value.toLowerCase()) },
   { type: "brand", regex: new RegExp(`\\b(?:${knownBrands.join("|")})\\b`, "g") },
-  { type: "name", regex: /\b[A-Z][a-z]+(?:[ '-][A-Z][a-z]+){1,3}\b/g, candidate: nameCandidate, filter: (value, index, source) => !value.split(/[ '-]/u).some(word => knownBrands.includes(word)) && hasPersonContext(value, index, source) },
-  { type: "possibleName", regex: /\b[A-Z][a-z]{1,}\b/g, filter: hasPersonContext }
+  { type: "name", regex: latinWordPattern(`${titleName}(?:[ '’\\-]${titleName}){1,3}`), candidate: nameCandidate, filter: (value, index, source) => !value.split(/[ '’-]/u).some(word => knownBrands.includes(word)) && hasPersonContext(value, index, source) },
+  { type: "possibleName", regex: latinWordPattern(titleName), filter: hasPersonContext }
 ];
 
 function overlaps(left, right) {
   return left.start < right.end && right.start < left.end;
+}
+
+function isInferredCode(type) {
+  return type === "acronym" || type === "identifier";
 }
 
 function addRange(ranges, candidate) {
@@ -124,7 +136,7 @@ export function detectEntities(text, glossary = []) {
   // Currency amounts are semantic facts, not opaque identifiers. The factual
   // validator compares normalized currency/value pairs, allowing local names.
   // Explicit glossary/literal spans above ordinary patterns still take priority.
-  const currencyRanges = [...extractCurrencies(source),...extractDates(source)];
+  const factRanges = [...extractCurrencies(source), ...extractDates(source)];
   const translatedGlossaryRanges = activeGlossary(source, glossary).filter(entry => !isPreserveExactlyGlossaryEntry(entry)).flatMap(entry => entry.occurrences);
 
   for (const entry of glossary.filter(isPreserveExactlyGlossaryEntry)) {
@@ -142,6 +154,22 @@ export function detectEntities(text, glossary = []) {
     addRange(ranges, { start, end: start + value.length, value, type: "literal", priority: 0 });
   }
 
+  // A value explicitly introduced as an ID can be shorter than four digits.
+  // Dotted usernames are single values, even when no digit is present.
+  const labelledCodes = [
+    /(?:\b(?:UID|TXID|order[ \t]+ID)|用户编号|订单编号|交易哈希)[ \t]*[:：][ \t]*(?=[A-Za-z0-9._-]*\d)([A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)/giu,
+    /(?:\b(?:username|user[ \t]+name)|用户名)[ \t]*[:：][ \t]*([A-Za-z0-9]+(?:[._\-][A-Za-z0-9]+)+)/giu
+  ];
+  for (const pattern of labelledCodes) {
+    for (const match of source.matchAll(pattern)) {
+      const value = match[1];
+      const end = match.index + match[0].length;
+      if (!/[\p{Script=Latin}\p{M}0-9_@+]/u.test(source[end] || "")) {
+        addRange(ranges, { start: end - value.length, end, value, type: "identifier", priority: 0 });
+      }
+    }
+  }
+
   entityPatterns.forEach((pattern, patternIndex) => {
     for (const match of source.matchAll(pattern.regex)) {
       const rawValue = pattern.trimTrailingPunctuation ? match[0].replace(/[.,!?;:，。！？；：、…]+$/u, "") : match[0];
@@ -150,7 +178,7 @@ export function detectEntities(text, glossary = []) {
       // An explicit translation entry overrides inferred names/acronyms; keep
       // that source wording readable for the model instead of making it opaque.
       if (translatedGlossaryRanges.some(range => start < range.end && range.start < start + value.length)) continue;
-      if (["acronym", "identifier"].includes(pattern.type) && currencyRanges.some(range => start >= range.start && start + value.length <= range.end)) continue;
+      if (isInferredCode(pattern.type) && factRanges.some(range => start >= range.start && start + value.length <= range.end)) continue;
       addRange(ranges, { value, start, end: start + value.length, type: pattern.type, priority: patternIndex + 1 });
     }
   });
@@ -176,6 +204,17 @@ export function protectEntities(text, glossary = []) {
     }
     range.entity = byOriginal.get(range.value);
     range.entity.occurrenceCount += 1;
+  }
+
+  if (/['’]s\b/iu.test(source)) {
+    for (const entity of entityMap) {
+      if (entity.type !== "name" && entity.type !== "possibleName") continue;
+      // A known name's unprotected possessive can retain its spelling or use
+      // an equivalent reference. The protected mentions are still required.
+      const optionalPossessives = glossaryOccurrences(source, entity.original, { ignoreCase: false })
+        .filter(span => /^['’]s\b/iu.test(source.slice(span.end)) && !ranges.some(range => overlaps(range, span))).length;
+      if (optionalPossessives) entity.optionalPossessives = optionalPossessives;
+    }
   }
 
   let protectedText = source;
@@ -204,25 +243,30 @@ export function restoreEntities(text, entityMap) {
 
 export function findEntityRestorationIssues(text, entityMap) {
   const output = String(text ?? "");
-  const currencyRanges = extractCurrencies(output);
+  const factRanges = entityMap.some(({ type }) => isInferredCode(type))
+    ? [...extractCurrencies(output), ...extractDates(output)]
+    : [];
   const claimed = [];
   const counts = new Map();
   // One output span belongs to one entity. Match longer values first so USDT
   // inside $USDT and short IDs inside transaction hashes are not counted twice.
   // Latin boundaries distinguish ID from UID/TXID while allowing David的.
   for (const entity of [...entityMap].sort((left, right) => right.original.length - left.original.length)) {
+    const inferredCode = isInferredCode(entity.type);
     const matches = glossaryOccurrences(output, entity.original, { ignoreCase: false }).filter(span =>
       !claimed.some(range => overlaps(range, span)) &&
-      // Currency amounts were deliberately left visible in the source. A UID
-      // of 1234 must not also claim the same digits in $1234.50 or 1234美元.
-      !(entity.type === "identifier" && /^\d+$/u.test(entity.original) && currencyRanges.some(range => overlaps(range, span)))
+      // Amounts and dates stay visible in the source and have their own check.
+      // A unit or year inside them cannot satisfy a standalone code or ID.
+      !(inferredCode && factRanges.some(range => span.start >= range.start && span.end <= range.end))
     );
     counts.set(entity, matches.length);
     claimed.push(...matches);
   }
   const issues = entityMap.flatMap((entity) => {
     const actualCount = counts.get(entity) || 0;
-    return actualCount === entity.occurrenceCount ? [] : [{ original: entity.original, expectedCount: entity.occurrenceCount, actualCount }];
+    const maxCount = entity.occurrenceCount + (entity.optionalPossessives || 0);
+    if (actualCount >= entity.occurrenceCount && actualCount <= maxCount) return [];
+    return [{ original: entity.original, expectedCount: entity.occurrenceCount, actualCount }];
   });
   if (/VERBA(?:\\?[_-]|\s)*ENTITY/iu.test(output)) issues.push({ original: "", expectedCount: 0, actualCount: 0, placeholderLeak: true });
   return issues;

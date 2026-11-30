@@ -1,7 +1,12 @@
 import { analyzeFactualConstraints, evaluateFactualConstraints } from "./factual-constraint-protection.mjs";
+import { analyzeMoneyFlow, evaluateMoneyFlow } from "./money-flow-protection.mjs";
 
 const entityToken = String.raw`\[\[VERBA_ENTITY_\d+\]\]`;
 const actorToken = String.raw`(?:I|We|You|${entityToken})`;
+const englishNegation = /\b(?:[a-z]+n['’]t|cannot|never|not|none|nobody|no\s+one)\b/iu;
+const englishPossibility = /\b(?:may|might)\s+(?:not\s+)?(?:be|have|need|join|send|come|go|help|work|take|arrive|change|reply|check|want|use|ask|receive|pay)\b/iu;
+const englishObligation = /\bmust\b/iu;
+const chineseDuration = String.raw`(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万几半]+)\s*(?:个(?:半)?\s*)?(?:秒钟?|分钟|小时|钟头|天|日|周|星期|月|年)\s*`;
 
 const relationNames = {
   ask: ["ask", "asked"],
@@ -17,7 +22,7 @@ const timeRules = [
   { id: "tomorrow", source: /\btomorrow\b/iu, chinese: /明天/u, english: /\btomorrow\b/iu },
   { id: "today", source: /\btoday\b/iu, chinese: /今天/u, english: /\btoday\b/iu },
   { id: "yesterday", source: /\byesterday\b/iu, chinese: /昨天/u, english: /\byesterday\b/iu },
-  { id: "later", source: /\blater\b/iu, chinese: /稍后|晚点|晚些时候|稍晚|过会儿|随后|之后/u, english: /\b(?:later|later\s+on|afterward|subsequently)\b/iu },
+  { id: "later", source: /\blater\b/iu, chinese: new RegExp(`稍后|晚点|晚些时候|稍晚|过会儿|随后|之后|${chineseDuration}后`, "u"), english: /\b(?:later|later\s+on|afterward|subsequently)\b/iu },
   { id: "now", source: /\bnow\b/iu, chinese: /现在|当前/u, english: /\bnow\b/iu },
   { id: "already", source: /\balready\b/iu, chinese: /已经|已/u, english: /\balready\b|\bpreviously\b|\b(?:has|have|had)\b.*\bcompleted\b/iu }
 ];
@@ -56,7 +61,7 @@ function parseRelationFrame(mainClause, entityMap) {
     };
   }
 
-  const imperative = mainClause.match(new RegExp(`^(?:please\\s+)?(?:(don't|do\\s+not)\\s+)?(ask|tell|remind)\\s+(${entityToken})\\s+to\\s+(.+)$`, "iu"));
+  const imperative = mainClause.match(new RegExp(`^(?:please\\s+)?(?:(don['’]t|do\\s+not)\\s+)?(ask|tell|remind)\\s+(${entityToken})\\s+to\\s+(.+)$`, "iu"));
   if (imperative) {
     return {
       outerActor: { kind: "listener", token: "", original: "you" },
@@ -100,7 +105,8 @@ function parseRelationFrame(mainClause, entityMap) {
 
 export function analyzeSemanticConstraints({ originalText, protectedText, direction, entityMap }) {
   const source = String(originalText ?? "").trim();
-  let mainClause = String(protectedText ?? "").trim();
+  const protectedSource = String(protectedText ?? "").trim();
+  let mainClause = protectedSource;
   let condition = "";
   const conditionMatch = mainClause.match(/^if\s+(.+?),\s*(.+)$/iu);
   if (conditionMatch) {
@@ -110,17 +116,24 @@ export function analyzeSemanticConstraints({ originalText, protectedText, direct
 
   const relationFrame = direction === "enToZh" ? parseRelationFrame(mainClause, entityMap) : null;
   const timeMarkers = timeRules.filter((rule) => rule.source.test(source)).map((rule) => rule.id);
-  const modality = /\b(?:may|might)\s+(?:not\s+)?(?:be|have|need|join|send|come|go|help|work|take|arrive|change|reply|check|want|use|ask|receive|pay)\b/iu.test(mainClause) ? "possibility"
-    : /\bmust\b/iu.test(source) ? "obligation"
+  const modality = englishPossibility.test(mainClause) ? "possibility"
+    : englishObligation.test(source) ? "obligation"
       : /\bshould\b/iu.test(source) ? "recommendation" : "";
-  const negative = Boolean(relationFrame?.negative || /\b(?:don't|doesn't|didn't|do\s+not|does\s+not|did\s+not|never|not|none|nobody|no\s+one)\b/iu.test(source));
+  const negative = Boolean(relationFrame?.negative || englishNegation.test(source));
+  const mixedModality = (modality === "possibility" && modalitiesInSeparateClauses(protectedSource, englishPossibility, /\b(?:must|definitely)\b/iu)) ||
+    (modality === "obligation" && modalitiesInSeparateClauses(protectedSource, englishObligation, /\b(?:possibly|perhaps|maybe|could\s+(?:be|take|need|require))\b/iu));
   const completed = /\b(?:has|have|had)\s+(?:already\s+)?[a-z]+(?:ed|en)\b/iu.test(source) || /\balready\b/iu.test(source);
   // A global perfect-aspect match cannot establish which clause a request
   // belongs to. Only block this reversal for one affirmative source statement.
   const singleCompletedStatement = completed && !negative && !/\b(?:no|neither|without)\b/iu.test(source)
     && !/[\r\n;!?]|\.(?!\d)(?=\s*\S)/u.test(source)
     && !/\b(?:please|could\s+you|can\s+you|would\s+you|will\s+you)\b/iu.test(source);
-  const factualConstraints = analyzeFactualConstraints(source,{entityMap});
+  const factualConstraints = analyzeFactualConstraints(source, {
+    entityMap,
+    checkMoneyBounds: direction === "enToZh",
+    checkRates: direction === "enToZh"
+  });
+  const moneyFlow = direction === "enToZh" ? analyzeMoneyFlow(source) : null;
   // Narrow, explicit singular-person introduction followed by a report. Do not
   // guess coreference when the first clause introduces other possible actors.
   const singularReport = /(?:^|[.!?]\s+)(?:Someone|Somebody|A\s+(?:person|colleague|coworker|customer|representative))\s+(?:from\s+[^,.!?]+?\s+)?(?:called|phoned|contacted|messaged|emailed|texted)\s+(?:me|us|you)\.\s+They\s+said\b/iu.test(source);
@@ -131,11 +144,13 @@ export function analyzeSemanticConstraints({ originalText, protectedText, direct
     negative,
     timeMarkers,
     modality,
+    mixedModality,
     completed,
     singleCompletedStatement,
     factualConstraints,
+    moneyFlow,
     singularReport,
-    hasConstraints: Boolean(relationFrame || condition || negative || timeMarkers.length || modality || completed || factualConstraints.hasFacts || singularReport)
+    hasConstraints: Boolean(relationFrame || condition || negative || timeMarkers.length || modality || completed || factualConstraints.hasFacts || moneyFlow || singularReport)
   };
 }
 
@@ -196,7 +211,7 @@ function englishRelationMarkers(relation) {
 function validateRelationInChinese(output, frame) {
   if (!frame?.target?.original) return [];
   const compact = output.replace(/\s+/gu, "");
-  const target = frame.target.original;
+  const target = frame.target.original.replace(/\s+/gu, "");
   const targetIndex = compact.indexOf(target);
   const issues = [];
   if (targetIndex < 0) return ["target_person_missing"];
@@ -206,12 +221,13 @@ function validateRelationInChinese(output, frame) {
   if (frame.outerActor.kind === "speaker" && !prefix.includes("我")) issues.push("speaker_role_missing");
   if (frame.outerActor.kind === "speakerGroup" && !prefix.includes("我们")) issues.push("speaker_group_role_missing");
   if (frame.outerActor.kind === "entity") {
-    const actorIndex = compact.indexOf(frame.outerActor.original);
+    const actor = frame.outerActor.original.replace(/\s+/gu, "");
+    const actorIndex = compact.indexOf(actor);
     if (actorIndex < 0) issues.push("actor_role_unverified");
     else if (actorIndex >= targetIndex) {
       const between = compact.slice(targetIndex + target.length, actorIndex);
       issues.push(chineseRelationMarkers(frame.relation).test(between) ? "actor_target_reversed" : "actor_target_order_unverified");
-    } else if (!chineseRelationMarkers(frame.relation).test(compact.slice(actorIndex + frame.outerActor.original.length, targetIndex))) issues.push("actor_target_relation_unverified");
+    } else if (!chineseRelationMarkers(frame.relation).test(compact.slice(actorIndex + actor.length, targetIndex))) issues.push("actor_target_relation_unverified");
   }
   return issues;
 }
@@ -220,15 +236,88 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function normalizeChinesePolarity(text, frame) {
+  let wording = text;
+  const action = frame?.action || "";
+  if (/\b(?:if|whether)\b/iu.test(action) && !englishNegation.test(action)) {
+    // A-not-A questions offer both choices without asserting either one.
+    wording = wording.replace(/([能可会是有要该敢愿想肯])(?:不|没)\1/gu, "");
+  }
+  if (frame?.relation === "remind" && !/\bforget\b/iu.test(action) && !englishNegation.test(action)) {
+    // A reminder to do something can be phrased as "don't forget to do it".
+    wording = wording.replace(/(?:不要|别)忘(?:记|了)?/gu, "");
+  }
+  return wording;
+}
+
+const chineseNegation = /不|别|不要|无需|不能|禁止|避免|没有|没|未/u;
+const delegationVerbAtEnd = /(?:让|请|叫|要求|拜托|提醒|叫上|告诉|转告|通知|安排|吩咐|指示|交代|委托|麻烦)$/u;
+const beforeDelegationNegation = /(?:不要|别|不用|不必|不应该|无需|不能|禁止|没有|没|未曾|未|不)(?:再|去|继续|直接|先)?$/u;
+const actionNegation = /^(?:(?:暂时|先|也|千万|务必|绝对|一定|再))*?(?:不要|别|不能|不可|禁止|不应|不准|不得|无需|不用|没有|不)(?:再|继续|去|直接|先)?/u;
+const pairedActions = [
+  [/^(?:submit|file)\b/iu, /^(?:提交|递交|上交|报送)/u],
+  [/^(?:send|forward|share)\b/iu, /^(?:发(?:送|给|出)?|寄(?:出|送)?|转发|共享|分享)/u],
+  [/^(?:check|verify|confirm|review)\b/iu, /^(?:查(?:看|验)?|核(?:对|实|查)?|审核|复核|检查|确认)/u],
+  [/^(?:pay|transfer)\b/iu, /^(?:付(?:款|给)?|支付|转账|转款|转给)/u]
+];
+
+function scopedDelegationPolarity(wording, frame) {
+  const name = frame?.target?.original?.replace(/\s+/gu, "");
+  if (!name) return null;
+  const sourceAction = frame.action || "";
+  const innerNegative = /^(?:not|never)\s+(?!forget\b)/iu.test(sourceAction);
+  const targetVerb = pairedActions.find(([pattern]) => pattern.test(sourceAction.replace(/^(?:not|never)\s+/iu, "")))?.[1];
+  const clauses = wording.split(/[，。；！？\r\n]|[.,;!?](?!\d)/u);
+  for (const raw of clauses) {
+    const clause = raw.replace(/\s+/gu, "");
+    const index = clause.indexOf(name);
+    if (index < 0) continue;
+    const prefix = clause.slice(0, index);
+    const marker = prefix.match(delegationVerbAtEnd);
+    if (!marker) continue;
+    const beforeVerb = prefix.slice(0, marker.index);
+    const action = clause.slice(index + name.length);
+    const negatedAction = action.match(actionNegation);
+    const outerNegative = beforeDelegationNegation.test(beforeVerb);
+    if (frame.negative) {
+      if (!outerNegative && !chineseNegation.test(beforeVerb)) return "negation_reversed";
+    } else if (outerNegative) {
+      return "negation_added";
+    } else if (innerNegative) {
+      if (targetVerb?.test(action) && !chineseNegation.test(action)) return "negation_reversed";
+    } else if (targetVerb && negatedAction && targetVerb.test(action.slice(negatedAction[0].length))) {
+      return "negation_added";
+    }
+  }
+  return null;
+}
+
+function modalitiesInSeparateClauses(text, expected, alternative) {
+  let expectedOnly = false;
+  let alternativeOnly = false;
+  for (const clause of text.split(/[，;；。!?！？\r\n]|[.,](?!\d)|\b(?:but|although|whereas|while)\b/iu)) {
+    const hasExpected = expected.test(clause);
+    const hasAlternative = alternative.test(clause);
+    if (hasExpected && hasAlternative) return false;
+    expectedOnly ||= hasExpected;
+    alternativeOnly ||= hasAlternative;
+  }
+  return expectedOnly && alternativeOnly;
+}
+
 function validateCommonFeatures(text, constraints, language, prefix = "") {
   const issues = [];
   const output = String(text ?? "");
   const isChinese = language === "zh";
-  const negativePattern = isChinese ? /不|别|不要|无需|不能|禁止|避免|没有|没|未/u : /\b(?:not|don't|do\s+not|never|shouldn't|mustn't|cannot|can't|avoid|none|nobody)\b/iu;
-  const hasNegative = negativePattern.test(output);
+  const frame = constraints.relationFrame;
+  const wording = isChinese ? normalizeChinesePolarity(output, frame) : output;
+  const hasNegative = isChinese ? chineseNegation.test(wording) : englishNegation.test(output) || /\bavoid\b/iu.test(output);
   if (constraints.negative && !hasNegative) issues.push(`${prefix}negation_missing`);
-  if (!prefix && constraints.negative && constraints.relationFrame && !hasNegative && (isChinese ? /让|请|叫|要求|麻烦/u : /\b(?:ask|tell|have|get|please)\b/iu).test(output)) issues.push("negation_reversed");
-  if (!prefix && !constraints.negative && constraints.relationFrame && hasNegative) issues.push("negation_added");
+  if (!prefix && isChinese && frame) {
+    const polarity = scopedDelegationPolarity(wording, frame);
+    if (polarity) issues.push(polarity);
+    else if (!constraints.negative && hasNegative) issues.push("delegated_action_polarity_unverified");
+  }
   if (constraints.condition && !(isChinese ? /如果|若|只要|除非/u : /\bif\b/iu).test(output)) issues.push(`${prefix}condition_missing`);
   for (const marker of constraints.timeMarkers) {
     const rule = timeRules.find((item) => item.id === marker);
@@ -247,10 +336,18 @@ function validateCommonFeatures(text, constraints, language, prefix = "") {
     return false;
   });
   if (!prefix && oppositeTime) issues.push("time_direction_reversed");
-  if (constraints.modality === "possibility" && !(isChinese ? /可能|也许|或许|未必/u : /\b(?:may|might|possibly|perhaps)\b/iu).test(output)) issues.push(`${prefix}possibility_missing`);
-  if (constraints.modality === "possibility" && (isChinese ? /必须|务必|肯定/u : /\b(?:must|definitely)\b/iu).test(output)) issues.push(`${prefix}possibility_strengthened`);
-  if (constraints.modality === "obligation" && !(isChinese ? /必须|务必|需要/u : /\bmust|have\s+to\b/iu).test(output)) issues.push(`${prefix}obligation_missing`);
-  if (!prefix && constraints.modality === "obligation" && (isChinese ? /可能|也许|可以考虑/u : /\b(?:may|might|perhaps)\b/iu).test(output)) issues.push("obligation_weakened");
+  if (constraints.modality === "possibility") {
+    const possible = isChinese ? /可能|也许|或许|未必/u : /\b(?:may|might|possibly|perhaps)\b/iu;
+    const stronger = isChinese ? /必须|务必|肯定/u : /\b(?:must|definitely)\b/iu;
+    if (!possible.test(output)) issues.push(`${prefix}possibility_missing`);
+    if (stronger.test(output) && !(constraints.mixedModality && modalitiesInSeparateClauses(output, possible, stronger))) issues.push(`${prefix}possibility_strengthened`);
+  }
+  if (constraints.modality === "obligation") {
+    const required = isChinese ? /必须|务必/u : /\b(?:must|have\s+to)\b/iu;
+    const weaker = isChinese ? /可能|也许|可以考虑/u : /\b(?:may|might|perhaps)\b/iu;
+    if (!(required.test(output) || (isChinese && /需要/u.test(output)))) issues.push(`${prefix}obligation_missing`);
+    if (!prefix && weaker.test(output) && !(constraints.mixedModality && modalitiesInSeparateClauses(output, required, weaker))) issues.push("obligation_weakened");
+  }
   if (constraints.modality === "recommendation" && !(isChinese ? /应该|最好|建议/u : /\bshould|ought\s+to\b/iu).test(output)) issues.push(`${prefix}recommendation_missing`);
   if (constraints.completed && !(isChinese ? /已经|已|过|了/u : /\b(?:already|has|have|had)\b/iu).test(output)) issues.push(`${prefix}completion_missing`);
   if (!prefix && constraints.singleCompletedStatement && (isChinese ? /(?:^|[，。；])\s*(?:请(?!求)|让|麻烦)/u : /^(?:please|ask|tell)\b/iu).test(output) && !(isChinese ? /已经|已|过|了/u : /\b(?:already|has|have|had)\b/iu).test(output)) issues.push("completion_reversed_to_request");
@@ -294,7 +391,7 @@ function findingForIssue(code) {
 export function evaluateSemanticRoles({ translation, englishMeaning, constraints }) {
   if (!constraints?.hasConstraints) return { outcome: "pass", findings: [], blocking: [], warnings: [] };
   const targetLanguage = constraints.direction === "enToZh" ? "zh" : "en";
-  const relationIssues = targetLanguage === "zh" ? validateRelationInChinese(String(translation ?? ""), constraints.relationFrame) : [];
+  const relationIssues = evaluateDelegationRelations(translation, constraints);
   const issueCodes = [...new Set([
     ...relationIssues,
     ...validateCommonFeatures(translation, constraints, targetLanguage),
@@ -302,11 +399,18 @@ export function evaluateSemanticRoles({ translation, englishMeaning, constraints
   ])];
   const findings = [
     ...issueCodes.map(findingForIssue),
-    ...evaluateFactualConstraints(translation, constraints.factualConstraints)
+    ...evaluateFactualConstraints(translation, constraints.factualConstraints),
+    ...evaluateMoneyFlow(translation, constraints.moneyFlow)
   ];
   const blocking = findings.filter((finding) => finding.severity === "block");
   const warnings = findings.filter((finding) => finding.severity === "warning");
   return { outcome: blocking.length ? "block" : warnings.length ? "warning" : "pass", findings, blocking, warnings };
+}
+
+export function evaluateDelegationRelations(translation, constraints) {
+  return constraints?.direction === "enToZh"
+    ? validateRelationInChinese(String(translation ?? ""), constraints.relationFrame)
+    : [];
 }
 
 export function validateSemanticRoles(input) {
